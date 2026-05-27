@@ -1,0 +1,27 @@
+# ntfy-run 用户配置文件
+# 复制为 ~/.ntfy-run/config 并根据你的情况修改
+
+# ── 后端选择 ────────────────────────────────────────────────────────
+# ntfy (默认): iOS + Android，基于 topic 订阅
+# bark:        iOS 专用，基于设备 key，推送更稳定
+NTFY_BACKEND="bark"
+
+# ── ntfy 配置 ───────────────────────────────────────────────────────
+# ntfy 服务器地址（默认用公共服务，可改为自建地址）
+NTFY_SERVER="https://ntfy.sh"
+
+# ntfy 默认 topic
+NTFY_TOPIC="your-topic-here"
+
+# ── Bark 配置（iOS 专用）─────────────────────────────────────────────
+# Bark 服务器地址（默认用公共服务，可改为自建地址）
+BARK_SERVER="https://api.day.app"
+
+# Bark 设备 key（必填！在 Bark App 首页复制）
+BARK_KEY="your-bark-key-here"
+
+# ── 通用配置 ────────────────────────────────────────────────────────
+# 默认优先级
+#   ntfy: min, low, default, high, max
+#   bark: active, timeSensitive, passive
+NTFY_PRIORITY="default"

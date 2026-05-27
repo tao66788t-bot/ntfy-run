@@ -1,0 +1,321 @@
+#!/usr/bin/env bash
+# ntfy-run — run a command, get notified on your phone
+#
+# Backends:
+#   ntfy  — https://ntfy.sh  (iOS + Android, topic-based)
+#   bark  — https://api.day.app  (iOS only, device-key-based)
+#
+# Usage: ntfy-run [--backend ntfy|bark] [options] <command...>
+#
+# Config: ~/.ntfy-run/config  or  env vars
+
+_NTFY_RUN_VERSION="1.3.0"
+
+_ntfy_run_help() {
+  cat <<'EOF'
+ntfy-run - run command, push notification to phone
+
+Usage:
+  ntfy-run [options] <command...>
+  ntfy-run [options] -- "<command with arguments>"
+  ntfy-run -m "message"           # pure message, no command
+
+Common options:
+  -T, --title TITLE      notification title (auto-generated if omitted)
+  -p, --priority PRIO    ntfy: min/low/default/high/max; bark: active/timeSensitive/passive
+  --click URL            tap notification to open URL
+  --fail-only            only notify on failure
+  -s, --server URL       server URL
+  -h, --help             show this help
+
+Pure message mode:
+  -m, --message MSG      send a message directly (no command execution)
+
+ntfy options (default backend):
+  -t, --topic TOPIC      ntfy topic (default: $NTFY_TOPIC)
+
+Bark options:
+  --backend bark         use Bark backend
+  --key KEY              Bark device key (default: $BARK_KEY)
+
+Examples:
+  ntfy-run make build
+  ntfy-run -T "Deploy done" ./deploy.sh
+  ntfy-run --fail-only ./run-tests.sh
+  ntfy-run -m "just a heads up"
+  ntfy-run -T "Claude Code" -m "task done"
+  ntfy-run --backend bark make build
+
+Config: ~/.ntfy-run/config
+  ntfy: NTFY_TOPIC, NTFY_SERVER
+  bark: BARK_KEY, BARK_SERVER, NTFY_BACKEND=bark
+EOF
+}
+
+# duration formatter
+_ntfy_format_duration() {
+  local total_secs=$1
+  local h=$((total_secs / 3600))
+  local m=$(((total_secs % 3600) / 60))
+  local s=$((total_secs % 60))
+
+  if [[ $h -gt 0 ]]; then
+    printf '%dh %02dm %02ds' "$h" "$m" "$s"
+  elif [[ $m -gt 0 ]]; then
+    printf '%dm %02ds' "$m" "$s"
+  else
+    printf '%ds' "$s"
+  fi
+}
+
+# numeric priority (ntfy)
+_ntfy_priority_num() {
+  case "$1" in
+    min|1)   echo 1 ;;
+    low|2)   echo 2 ;;
+    default|3) echo 3 ;;
+    high|4)  echo 4 ;;
+    max|5)   echo 5 ;;
+    *)       echo 3 ;;
+  esac
+}
+
+# minimal JSON string escaper
+_ntfy_json_escape() {
+  local input="$1"
+  local out=""
+  local i ch
+  for ((i = 0; i < ${#input}; i++)); do
+    ch="${input:$i:1}"
+    case "$ch" in
+      '\')  out+='\\' ;;
+      '"')  out+='\"' ;;
+      $'\n') out+='\n' ;;
+      $'\r') out+='\r' ;;
+      $'\t') out+='\t' ;;
+      *)    out+="$ch" ;;
+    esac
+  done
+  printf '%s' "$out"
+}
+
+# send via ntfy
+_ntfy_send_ntfy() {
+  local server="$1" topic="$2" title="$3" message="$4" priority="$5" tags="$6" click_url="$7"
+
+  local payload_file
+  payload_file=$(mktemp) || { echo "ntfy-run: cannot create temp file" >&2; return 1; }
+
+  local esc_title esc_msg esc_topic
+  esc_title=$(_ntfy_json_escape "$title")
+  esc_msg=$(_ntfy_json_escape "$message")
+  esc_topic=$(_ntfy_json_escape "$topic")
+
+  cat > "$payload_file" <<JSONEOF
+{
+  "topic": "$esc_topic",
+  "title": "$esc_title",
+  "message": "$esc_msg",
+  "priority": $(_ntfy_priority_num "$priority"),
+  "tags": ["$tags"]
+JSONEOF
+
+  if [[ -n "$click_url" ]]; then
+    local esc_click
+    esc_click=$(_ntfy_json_escape "$click_url")
+    printf ',"click":"%s"' "$esc_click" >> "$payload_file"
+  fi
+
+  printf '\n}\n' >> "$payload_file"
+
+  local http_code
+  http_code=$(curl -s -o /dev/null -w "%{http_code}" \
+    -H "Content-Type: application/json" \
+    --data-binary "@$payload_file" \
+    "$server" 2>/dev/null)
+
+  rm -f "$payload_file"
+
+  if [[ "$http_code" != "200" ]]; then
+    echo "ntfy-run: notification failed (HTTP $http_code)" >&2
+    return 1
+  fi
+}
+
+# send via Bark
+_bark_send() {
+  local server="$1" key="$2" title="$3" body="$4" click_url="$5"
+
+  local payload_file
+  payload_file=$(mktemp) || { echo "ntfy-run: cannot create temp file" >&2; return 1; }
+
+  local esc_title esc_body esc_key
+  esc_title=$(_ntfy_json_escape "$title")
+  esc_body=$(_ntfy_json_escape "$body")
+  esc_key=$(_ntfy_json_escape "$key")
+
+  cat > "$payload_file" <<JSONEOF
+{
+  "device_key": "$esc_key",
+  "title": "$esc_title",
+  "body": "$esc_body",
+  "isArchive": 1
+JSONEOF
+
+  if [[ -n "$click_url" ]]; then
+    local esc_click
+    esc_click=$(_ntfy_json_escape "$click_url")
+    printf ',"url":"%s"' "$esc_click" >> "$payload_file"
+  fi
+
+  printf '\n}\n' >> "$payload_file"
+
+  local http_code
+  http_code=$(curl -s -o /dev/null -w "%{http_code}" \
+    -H "Content-Type: application/json" \
+    --data-binary "@$payload_file" \
+    "$server/push" 2>/dev/null)
+
+  rm -f "$payload_file"
+
+  if [[ "$http_code" != "200" ]]; then
+    echo "ntfy-run: Bark notification failed (HTTP $http_code)" >&2
+    return 1
+  fi
+}
+
+# main
+ntfy-run() {
+  local backend="${NTFY_BACKEND:-ntfy}"
+  local topic="${NTFY_TOPIC:-}"
+  local bark_key="${BARK_KEY:-}"
+  local title=""
+  local priority="${NTFY_PRIORITY:-default}"
+  local click_url=""
+  local fail_only=false
+  local message_mode=false
+  local custom_message=""
+  local server=""
+  local command=()
+  local args_seen=false
+
+  while [[ $# -gt 0 ]]; do
+    if $args_seen; then
+      command+=("$1")
+      shift
+      continue
+    fi
+    case "$1" in
+      --backend)      backend="$2"; shift 2 ;;
+      -t|--topic)     topic="$2"; shift 2 ;;
+      --key)          bark_key="$2"; shift 2 ;;
+      -T|--title)     title="$2"; shift 2 ;;
+      -p|--priority)  priority="$2"; shift 2 ;;
+      -m|--message)   message_mode=true; custom_message="$2"; shift 2 ;;
+      --click)        click_url="$2"; shift 2 ;;
+      --fail-only)    fail_only=true; shift ;;
+      -s|--server)    server="$2"; shift 2 ;;
+      -h|--help)      _ntfy_run_help; return 0 ;;
+      --)             args_seen=true; shift ;;
+      -*)             echo "ntfy-run: unknown option: $1" >&2; return 2 ;;
+      *)              command+=("$1"); shift ;;
+    esac
+  done
+
+  # Set default server based on backend
+  if [[ -z "$server" ]]; then
+    case "$backend" in
+      bark) server="${BARK_SERVER:-https://api.day.app}" ;;
+      *)    server="${NTFY_SERVER:-https://ntfy.sh}" ;;
+    esac
+  fi
+
+  # validate authentication
+  case "$backend" in
+    bark)
+      if [[ -z "$bark_key" ]]; then
+        echo "ntfy-run: no Bark key. Use --key or set BARK_KEY." >&2
+        return 1
+      fi
+      ;;
+    *)
+      if [[ -z "$topic" ]]; then
+        echo "ntfy-run: no topic. Use -t or set NTFY_TOPIC." >&2
+        return 1
+      fi
+      ;;
+  esac
+
+  if [[ ${#command[@]} -eq 0 ]] && ! $message_mode; then
+    echo "ntfy-run: specify a command, or use -m to send a message." >&2
+    return 1
+  fi
+
+  local notification_title msg_body
+  local tags="+1"
+  local notification_prio="$priority"
+  local exit_code=0
+
+  if $message_mode; then
+    notification_title="${title:-Notification}"
+    msg_body="$custom_message"
+  else
+    local cmd_str="${command[*]}"
+    local start_ts
+    start_ts=$(date +%s 2>/dev/null || printf '%s' "$(date -u '+%s')" 2>/dev/null)
+
+    "${command[@]}"
+    exit_code=$?
+
+    local end_ts
+    end_ts=$(date +%s 2>/dev/null || printf '%s' "$(date -u '+%s')" 2>/dev/null)
+    local elapsed=$((end_ts - start_ts))
+    if [[ $elapsed -lt 0 ]]; then elapsed=0; fi
+
+    local elapsed_str
+    elapsed_str=$(_ntfy_format_duration "$elapsed")
+
+    local host
+    host=$(hostname 2>/dev/null || echo "${HOSTNAME:-unknown}")
+
+    local ts
+    ts=$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo "")
+
+    if [[ $exit_code -eq 0 ]]; then
+      if $fail_only; then
+        return 0
+      fi
+      notification_title="${title:-Task done}"
+      notification_prio="$priority"
+      tags="+1"
+    else
+      notification_title="${title:-Task failed (exit=$exit_code)}"
+      tags="warning"
+      if [[ -z "$title" ]] && [[ "$priority" == "default" ]]; then
+        notification_prio="high"
+      else
+        notification_prio="$priority"
+      fi
+    fi
+
+    msg_body=$(printf 'Command: %s\nExit code: %s\nDuration: %s\nHost: %s\nTime: %s' \
+      "$cmd_str" "$exit_code" "$elapsed_str" "$host" "$ts")
+  fi
+
+  # send
+  case "$backend" in
+    bark)
+      _bark_send "$server" "$bark_key" "$notification_title" "$msg_body" "$click_url"
+      ;;
+    *)
+      _ntfy_send_ntfy "$server" "$topic" "$notification_title" "$msg_body" "$notification_prio" "$tags" "$click_url"
+      ;;
+  esac
+
+  return $exit_code
+}
+
+# load user config
+if [[ -f "$HOME/.ntfy-run/config" ]]; then
+  source "$HOME/.ntfy-run/config"
+fi
