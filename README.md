@@ -9,7 +9,7 @@ Supports **[ntfy.sh](https://ntfy.sh)** (iOS + Android) and **[Bark](https://git
 ```bash
 # 1. Install Bark from iOS App Store (author: Finb), copy your key from the home screen
 # 2. Run:
-curl -sSL https://raw.githubusercontent.com/<user>/ntfy-run/main/install.sh | bash -s BARK_KEY
+curl -sSL https://raw.githubusercontent.com/tao66788t-bot/ntfy-run/main/install.sh | bash -s BARK_KEY
 
 # 3. Restart terminal, then:
 ntfy-run -m "hello world"
