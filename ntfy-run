@@ -2,14 +2,15 @@
 # ntfy-run — run a command, get notified on your phone
 #
 # Backends:
-#   ntfy  — https://ntfy.sh  (iOS + Android, topic-based)
-#   bark  — https://api.day.app  (iOS only, device-key-based)
+#   feishu — Feishu/Lark IM bot push (no extra app needed)
+#   bark   — https://api.day.app  (iOS)
+#   ntfy   — https://ntfy.sh  (iOS + Android, topic-based)
 #
-# Usage: ntfy-run [--backend ntfy|bark] [options] <command...>
+# Usage: ntfy-run [--backend feishu|bark|ntfy] [options] <command...>
 #
 # Config: ~/.ntfy-run/config  or  env vars
 
-_NTFY_RUN_VERSION="1.3.0"
+_NTFY_RUN_VERSION="1.4.0"
 
 _ntfy_run_help() {
   cat <<'EOF'
@@ -31,24 +32,25 @@ Common options:
 Pure message mode:
   -m, --message MSG      send a message directly (no command execution)
 
-ntfy options (default backend):
-  -t, --topic TOPIC      ntfy topic (default: $NTFY_TOPIC)
+Feishu options (default backend):
+  --backend feishu       use Feishu backend
+  -u, --user-id ID       Feishu user open_id (default: $FEISHU_USER_ID)
 
 Bark options:
   --backend bark         use Bark backend
   --key KEY              Bark device key (default: $BARK_KEY)
 
+ntfy options:
+  --backend ntfy         use ntfy backend
+  -t, --topic TOPIC      ntfy topic (default: $NTFY_TOPIC)
+
 Examples:
   ntfy-run make build
-  ntfy-run -T "Deploy done" ./deploy.sh
-  ntfy-run --fail-only ./run-tests.sh
-  ntfy-run -m "just a heads up"
-  ntfy-run -T "Claude Code" -m "task done"
-  ntfy-run --backend bark make build
+  ntfy-run -m "deploy done"
+  ntfy-run --backend bark --key AbCdEfGh make build
+  ntfy-run --backend feishu -u ou_xxx make build
 
 Config: ~/.ntfy-run/config
-  ntfy: NTFY_TOPIC, NTFY_SERVER
-  bark: BARK_KEY, BARK_SERVER, NTFY_BACKEND=bark
 EOF
 }
 
@@ -184,11 +186,35 @@ JSONEOF
   fi
 }
 
+# send via Feishu (bot identity for push notification)
+_feishu_send() {
+  local user_id="$1" title="$2" body="$3"
+
+  local full_msg
+  if [[ -n "$title" ]]; then
+    full_msg="${title}\n${body}"
+  else
+    full_msg="$body"
+  fi
+
+  if ! command -v lark-cli &>/dev/null; then
+    echo "ntfy-run: lark-cli not found. Install from https://github.com/larksuite/lark-cli" >&2
+    return 1
+  fi
+
+  local result
+  result=$(lark-cli im +messages-send --as bot --user-id "$user_id" --text "$full_msg" 2>&1) || {
+    echo "ntfy-run: Feishu send failed: $result" >&2
+    return 1
+  }
+}
+
 # main
 ntfy-run() {
-  local backend="${NTFY_BACKEND:-ntfy}"
+  local backend="${NTFY_BACKEND:-feishu}"
   local topic="${NTFY_TOPIC:-}"
   local bark_key="${BARK_KEY:-}"
+  local feishu_user_id="${FEISHU_USER_ID:-}"
   local title=""
   local priority="${NTFY_PRIORITY:-default}"
   local click_url=""
@@ -209,6 +235,7 @@ ntfy-run() {
       --backend)      backend="$2"; shift 2 ;;
       -t|--topic)     topic="$2"; shift 2 ;;
       --key)          bark_key="$2"; shift 2 ;;
+      -u|--user-id)   feishu_user_id="$2"; shift 2 ;;
       -T|--title)     title="$2"; shift 2 ;;
       -p|--priority)  priority="$2"; shift 2 ;;
       -m|--message)   message_mode=true; custom_message="$2"; shift 2 ;;
@@ -225,13 +252,20 @@ ntfy-run() {
   # Set default server based on backend
   if [[ -z "$server" ]]; then
     case "$backend" in
-      bark) server="${BARK_SERVER:-https://api.day.app}" ;;
-      *)    server="${NTFY_SERVER:-https://ntfy.sh}" ;;
+      bark)   server="${BARK_SERVER:-https://api.day.app}" ;;
+      feishu) ;;  # no server needed for feishu
+      *)      server="${NTFY_SERVER:-https://ntfy.sh}" ;;
     esac
   fi
 
   # validate authentication
   case "$backend" in
+    feishu)
+      if [[ -z "$feishu_user_id" ]]; then
+        echo "ntfy-run: no Feishu user ID. Use -u or set FEISHU_USER_ID." >&2
+        return 1
+      fi
+      ;;
     bark)
       if [[ -z "$bark_key" ]]; then
         echo "ntfy-run: no Bark key. Use --key or set BARK_KEY." >&2
@@ -304,6 +338,9 @@ ntfy-run() {
 
   # send
   case "$backend" in
+    feishu)
+      _feishu_send "$feishu_user_id" "$notification_title" "$msg_body"
+      ;;
     bark)
       _bark_send "$server" "$bark_key" "$notification_title" "$msg_body" "$click_url"
       ;;

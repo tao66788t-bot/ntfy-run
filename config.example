@@ -1,27 +1,21 @@
-# ntfy-run 用户配置文件
-# 复制为 ~/.ntfy-run/config 并根据你的情况修改
+# ntfy-run config — choose one backend
 
-# ── 后端选择 ────────────────────────────────────────────────────────
-# ntfy (默认): iOS + Android，基于 topic 订阅
-# bark:        iOS 专用，基于设备 key，推送更稳定
-NTFY_BACKEND="bark"
+# Backend: feishu (default), bark, ntfy
+NTFY_BACKEND="feishu"
 
-# ── ntfy 配置 ───────────────────────────────────────────────────────
-# ntfy 服务器地址（默认用公共服务，可改为自建地址）
-NTFY_SERVER="https://ntfy.sh"
+# ── Feishu (default, recommended) ─────────────────────────────────
+# Requires: lark-cli installed + im:message:send_as_bot scope
+# Get your open_id: lark-cli config show | grep users
+FEISHU_USER_ID="ou_xxx"
 
-# ntfy 默认 topic
-NTFY_TOPIC="your-topic-here"
-
-# ── Bark 配置（iOS 专用）─────────────────────────────────────────────
-# Bark 服务器地址（默认用公共服务，可改为自建地址）
+# ── Bark (iOS) ───────────────────────────────────────────────────
+# Get key from Bark App home screen
 BARK_SERVER="https://api.day.app"
-
-# Bark 设备 key（必填！在 Bark App 首页复制）
 BARK_KEY="your-bark-key-here"
 
-# ── 通用配置 ────────────────────────────────────────────────────────
-# 默认优先级
-#   ntfy: min, low, default, high, max
-#   bark: active, timeSensitive, passive
+# ── ntfy (iOS + Android) ─────────────────────────────────────────
+NTFY_SERVER="https://ntfy.sh"
+NTFY_TOPIC="your-topic-here"
+
+# ── Common ───────────────────────────────────────────────────────
 NTFY_PRIORITY="default"
